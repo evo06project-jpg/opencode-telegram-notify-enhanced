@@ -1,0 +1,11 @@
+node_modules/
+backups/
+*.log
+*.tmp
+.env
+.env.*
+opencode.json
+opencode.jsonc
+service.json
+Thumbs.db
+.DS_Store

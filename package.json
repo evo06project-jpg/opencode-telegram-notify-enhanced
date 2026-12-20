@@ -1,0 +1,63 @@
+{
+  "name": "opencode-telegram-notify-enhanced",
+  "version": "0.9.0",
+  "description": "Enhanced OpenCode plugin for Telegram: notifications, approvals, remote task control, model & effort pickers, model search, session creation, screenshot/file delivery, TTS, digests and scheduled tasks.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Hamza-Abili (original project) and contributors",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v1",
+    "opencode-v2",
+    "telegram",
+    "telegram-bot",
+    "notifications",
+    "permissions",
+    "approvals",
+    "questions",
+    "remote-control",
+    "ai-agent",
+    "coding-agent",
+    "chatops",
+    "mobile",
+    "tts",
+    "screenshots",
+    "artifacts",
+    "russian"
+  ],
+  "homepage": "https://github.com/evo06project-jpg/opencode-telegram-notify-enhanced#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/evo06project-jpg/opencode-telegram-notify-enhanced.git"
+  },
+  "bugs": {
+    "url": "https://github.com/evo06project-jpg/opencode-telegram-notify-enhanced/issues"
+  },
+  "main": "./index.ts",
+  "types": "./src2/index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./legacy": "./src2/legacy.ts",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src2",
+    "scripts",
+    "index.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "bundle": "node scripts/bundle.mjs",
+    "watchdog": "node scripts/watchdog.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "engines": {
+    "node": ">=22",
+    "opencode": ">=1.18 <2 || >=2.0"
+  }
+}

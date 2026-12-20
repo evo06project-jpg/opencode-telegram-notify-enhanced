@@ -1,0 +1,341 @@
+/**
+ * opencode-telegram-notify — message formatting (HTML).
+ * All user- or tool-supplied values are escaped before embedding.
+ */
+
+import type { Language } from "./config.ts";
+import { t } from "./i18n/index.ts";
+import type { FormCreatedData, PermissionAskedData, TokenUsageInfo } from "./types.ts";
+
+const ELLIPSIS = "…";
+
+export function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function truncate(value: string, max: number): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - ELLIPSIS.length))}${ELLIPSIS}`;
+}
+
+/**
+ * Truncate an already-escaped HTML fragment without cutting a tag or an
+ * entity in half. Open tags are closed so Telegram never receives malformed
+ * markup when `maxMessageChars` is small.
+ */
+export function truncateHtml(value: string, max: number): string {
+  if (value.length <= max) return value;
+
+  const build = (limit: number): string => {
+    let out = "";
+    let i = 0;
+    const open: string[] = [];
+    while (i < limit) {
+      if (value[i] === "<") {
+        const end = value.indexOf(">", i);
+        if (end === -1 || end + 1 > limit) break;
+        const tag = value.slice(i, end + 1);
+        const name = /^<\/?([a-z0-9]+)/i.exec(tag)?.[1]?.toLowerCase();
+        if (name) {
+          if (tag.startsWith("</")) {
+            const at = open.lastIndexOf(name);
+            if (at !== -1) open.splice(at, 1);
+          } else if (!tag.endsWith("/>")) {
+            open.push(name);
+          }
+        }
+        out += tag;
+        i = end + 1;
+        continue;
+      }
+      if (value[i] === "&") {
+        const end = value.indexOf(";", i);
+        if (end === -1 || end - i > 10 || end + 1 > limit) break;
+        out += value.slice(i, end + 1);
+        i = end + 1;
+        continue;
+      }
+      out += value[i];
+      i++;
+    }
+    out = `${out.trimEnd()}${ELLIPSIS}`;
+    for (let j = open.length - 1; j >= 0; j--) out += `</${open[j]}>`;
+    return out;
+  };
+
+  let limit = Math.max(1, max - ELLIPSIS.length);
+  for (;;) {
+    const candidate = build(limit);
+    if (candidate.length <= max || limit <= 1) return candidate;
+    limit = Math.max(1, limit - (candidate.length - max) - 1);
+  }
+}
+
+function bullets(items: string[], max = 3): string {
+  const shown = items.slice(0, max).map((s) => `<code>${escapeHtml(truncate(s, 120))}</code>`);
+  if (items.length > max) shown.push(`<i>+${items.length - max}</i>`);
+  return shown.join("\n");
+}
+
+export interface FormatContext {
+  language: Language;
+  hideCommands: boolean;
+  maxBody: number;
+  /** Project name (basename of the OpenCode root), shown in every header. */
+  project?: string;
+  sessionTitle?: (sessionID: string) => string | undefined;
+}
+
+function header(title: string, ctx: FormatContext, sessionID?: string): string {
+  const lines = [`<b>${title}</b>`];
+  const who: string[] = [];
+  if (ctx.project) who.push(`${t(ctx.language, "project")}: ${escapeHtml(ctx.project)}`);
+  const st = sessionID ? ctx.sessionTitle?.(sessionID) : undefined;
+  if (st) who.push(`${t(ctx.language, "session")}: ${escapeHtml(truncate(st, 80))}`);
+  if (who.length > 0) lines.push(who.join(" · "));
+  return lines.join("\n");
+}
+
+/** Permission request message body (buttons are added by the caller). */
+export function formatPermission(
+  data: PermissionAskedData,
+  ctx: FormatContext,
+  mode: "plain" | "buttons" = "plain"
+): string {
+  const head = header(t(ctx.language, "permission"), ctx, data.sessionID);
+  const resources = ctx.hideCommands
+    ? `<i>[${data.resources?.length ?? 0}]</i>`
+    : bullets(data.resources ?? []);
+  const body = [head, `<b>${escapeHtml(data.action)}</b>`, resources];
+  if (mode === "plain") body.push("", t(ctx.language, "permissionAnswerInTerminal"));
+  return truncateHtml(body.join("\n"), ctx.maxBody);
+}
+
+/** Question (form) message body: notify-only in this release. */
+export function formatQuestion(
+  data: FormCreatedData,
+  ctx: FormatContext,
+  mode: "plain" | "buttons" = "plain"
+): string {
+  const form = data.form;
+  const head = header(t(ctx.language, "question"), ctx, form.sessionID);
+  const body = [head, `<b>${escapeHtml(truncate(form.title ?? "", 120))}</b>`];
+  const fields = form.fields ?? [];
+  for (const field of fields.slice(0, 5)) {
+    const options = (field.options ?? [])
+      .slice(0, 5)
+      .map((o) => `  • ${escapeHtml(truncate(o.label ?? o.value, 60))}`)
+      .join("\n");
+    const description =
+      typeof field.description === "string" && field.description !== ""
+        ? `<i>${escapeHtml(truncate(field.description, 300))}</i>`
+        : undefined;
+    body.push(
+      [
+        `<b>${escapeHtml(truncate(field.title ?? field.key, 80))}</b>`,
+        description,
+        options.length > 0 ? options : `<i>${escapeHtml(field.type)}</i>`,
+      ]
+        .filter((line): line is string => line !== undefined)
+        .join("\n")
+    );
+  }
+  if (fields.length > 5) body.push(`<i>+${fields.length - 5}</i>`);
+  body.push("");
+  body.push(
+    mode === "buttons" ? t(ctx.language, "answerWithButtons") : t(ctx.language, "answerInTerminal")
+  );
+  return truncateHtml(body.join("\n"), ctx.maxBody);
+}
+
+/** Task lifecycle notifications. */
+export function formatCompleted(
+  sessionID: string,
+  ctx: FormatContext,
+  info?: { cost?: number; tokens?: TokenUsageInfo }
+): string {
+  const head = header(t(ctx.language, "completed"), ctx, sessionID);
+  const usage = info ? formatUsage(info.tokens, info.cost, ctx.language) : undefined;
+  return truncateHtml(usage ? `${head}\n${usage}` : head, ctx.maxBody);
+}
+
+/** Compact token count: 12800 → "12.8K", 3200000 → "3.2M", 950 → "950". */
+export function compactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 995) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  return String(Math.round(n));
+}
+
+/** Dollar cost with up to 4 decimals, trailing zeros trimmed: "0.042", "1.5". */
+export function formatCost(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return n.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/**
+ * One-line usage summary for completions, e.g.
+ * "⚡ 12.8k in · 3.2k out · $0.042". Undefined when there is nothing to
+ * report (no counters, or all zeros). The cost segment is dropped when it
+ * rounds to zero (free tier / sub-cent sessions).
+ */
+export function formatUsage(
+  tokens: TokenUsageInfo | undefined,
+  cost: number | undefined,
+  lang: Language
+): string | undefined {
+  // Upstream bills the prompt side as input + cache.read + cache.write and
+  // the response side as output + reasoning (core/session/usage.ts).
+  const input =
+    Math.max(0, tokens?.input ?? 0) +
+    Math.max(0, tokens?.cache?.read ?? 0) +
+    Math.max(0, tokens?.cache?.write ?? 0);
+  const output = Math.max(0, tokens?.output ?? 0) + Math.max(0, tokens?.reasoning ?? 0);
+  const c = Math.max(0, cost ?? 0);
+  if (input === 0 && output === 0 && c === 0) return undefined;
+  const label = t(lang, "usageLabel");
+  // A host that reports cost but no counters gets a cost-only line; the
+  // in/out segments would be misleading zeros.
+  const costStr = formatCost(c);
+  if (!tokens && costStr !== "0") return `${label} $${costStr}`;
+  const line = `${label} ${compactTokens(input)} ${t(lang, "usageIn")} · ${compactTokens(output)} ${t(lang, "usageOut")}`;
+  return costStr === "0" ? line : `${line} · $${costStr}`;
+}
+
+/**
+ * Friendly headline for failure types caused by a usage limit (OpenCode Go
+ * free tier, provider quota, rate limits, Console budgets). Falls back to
+ * the raw error type for anything else.
+ */
+function limitLabel(type: string, lang: Language): string | undefined {
+  switch (type) {
+    case "provider.free-limit":
+      return t(lang, "limitFree");
+    case "provider.quota":
+      return t(lang, "limitQuota");
+    case "provider.rate-limit":
+      return t(lang, "limitRate");
+    case "provider.budget-limit":
+      return t(lang, "limitBudget");
+    case "provider.model-budget-limit":
+      return t(lang, "limitModelBudget");
+    default:
+      return undefined;
+  }
+}
+
+export function formatFailed(
+  error: { type?: string; message?: string } | undefined,
+  ctx: FormatContext
+): string {
+  const label = error?.type ? limitLabel(error.type, ctx.language) : undefined;
+  const kind = label ?? (error?.type ? ` <code>${escapeHtml(error.type)}</code>` : "");
+  const msg = error?.message ? escapeHtml(truncate(error.message, 400)) : t(ctx.language, "empty");
+  return truncateHtml([header(t(ctx.language, "failed"), ctx), kind, msg].join("\n"), ctx.maxBody);
+}
+
+export function formatCancelled(sessionID: string, ctx: FormatContext): string {
+  return truncateHtml(header(t(ctx.language, "cancelled"), ctx, sessionID), ctx.maxBody);
+}
+
+/** "2h 05m" / "3m 12s" / "42s" elapsed label, localized. */
+export function formatElapsed(ms: number, lang: Language = "en"): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  if (lang === "ru") {
+    if (hours > 0) return `${hours} ч ${pad(minutes)} мин`;
+    if (minutes > 0) return `${minutes} мин ${pad(seconds)} с`;
+    return `${seconds} с`;
+  }
+  if (lang === "zh") {
+    if (hours > 0) return `${hours} 小时 ${pad(minutes)} 分`;
+    if (minutes > 0) return `${minutes} 分 ${pad(seconds)} 秒`;
+    return `${seconds} 秒`;
+  }
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  if (minutes > 0) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
+/** Live "still working" body for the progress message. */
+export function formatProgress(
+  lang: Language,
+  title: string,
+  project: string,
+  startedAt: number,
+  cost: number,
+  subagents?: { count: number; cost: number }
+): string {
+  const lines = [
+    `<b>${t(lang, "progressTitle")}</b>`,
+    t(lang, "progressLine", {
+      session: `<b>${escapeHtml(truncate(title, 80))}</b>`,
+      project: escapeHtml(project),
+      elapsed: formatElapsed(Date.now() - startedAt, lang),
+      cost: formatCost(cost),
+    }),
+  ];
+  if (subagents && subagents.count > 0) {
+    lines.push(
+      t(lang, "progressSubagents", {
+        count: String(subagents.count),
+        cost: formatCost(subagents.cost),
+      })
+    );
+  }
+  return lines.join("\n");
+}
+
+/** "📝 3 file(s), +12 −4" line for a completion message; undefined when clean. */
+export function formatDiffSummary(
+  lang: Language,
+  files: { additions: number; deletions: number }[]
+): string | undefined {
+  if (files.length === 0) return undefined;
+  const additions = files.reduce((sum, file) => sum + Math.max(0, file.additions), 0);
+  const deletions = files.reduce((sum, file) => sum + Math.max(0, file.deletions), 0);
+  return t(lang, "diffHeader", {
+    files: String(files.length),
+    additions: String(additions),
+    deletions: String(deletions),
+  });
+}
+
+/**
+ * Split a long plain-text answer into Telegram-sized pages on paragraph/line
+ * boundaries. Returns at least one page; the text is not escaped here because
+ * callers build HTML around each page.
+ */
+export function splitPages(text: string, maxChars = 2_800): string[] {
+  const trimmed = text.trim();
+  if (trimmed === "") return [""];
+  if (trimmed.length <= maxChars) return [trimmed];
+
+  const pages: string[] = [];
+  let current = "";
+  const push = (): void => {
+    if (current.trim() !== "") pages.push(current.trim());
+    current = "";
+  };
+
+  for (const rawLine of trimmed.split("\n")) {
+    let line = rawLine;
+    while (line.length > maxChars) {
+      push();
+      pages.push(line.slice(0, maxChars));
+      line = line.slice(maxChars);
+    }
+    const candidate = current === "" ? line : `${current}\n${line}`;
+    if (candidate.length > maxChars) {
+      push();
+      current = line;
+    } else {
+      current = candidate;
+    }
+  }
+  push();
+  return pages.length > 0 ? pages : [trimmed];
+}
